@@ -5,6 +5,8 @@
   lockin timer 50 [-s Physics]          countdown; at zero it keeps counting up, still locked
   lockin countup [--min 1h] [-s Maths]  count up, locked until you stop (after the minimum)
   lockin pomo [--focus 50 --break 10]   forced pomodoro
+  lockin timer 50 --in 20 | --at 15:30  start it later (works with countup and pomo too)
+  lockin cancel                         cancel a session that hasn't started yet
   lockin quick                          start a session like your last one (or show the one running)
   lockin break [--break 10 --next 50]   start a pomodoro break (after study time is up)
   lockin break-or-resume                start the break when a block is done, or end a break early
@@ -73,6 +75,7 @@ HISTORY_FILE = STATE_DIR / "history.jsonl"
 SUBJECTS_FILE = STATE_DIR / "subjects.json"
 NOTIFIED_FILE = STATE_DIR / "notified.json"
 LAST_FILE = STATE_DIR / "last.json"
+PENDING_FILE = STATE_DIR / "pending.json"   # a session set to start later
 SELF = Path(__file__).resolve()
 WEB_DIR = SELF.parent / "web"
 WEB_FILES = {
@@ -352,6 +355,43 @@ def next_scheduled(entries, now=None):
             "subject": e["subject"], "text": describe_entry(e)}
 
 
+def check_start(cfg, mode, profile, minutes=0, focus=None, brk=None):
+    """Validate a new session's settings. Returns (minutes, focus, brk, rules)."""
+    if mode not in MODES:
+        raise ValueError("Pick timer, count up or pomodoro.")
+    d = pomo_defaults(cfg)
+    if mode == "pomodoro":
+        focus, brk = whole(focus, "Focus") or d["focus"], whole(brk, "Break") or d["break"]
+        if not (1 <= focus <= 240 and 1 <= brk <= 120):
+            raise ValueError("Focus blocks can be 1 to 240 minutes and breaks 1 to 120 minutes.")
+        minutes = focus
+    minutes = whole(minutes)
+    if mode == "timer" and not 1 <= minutes <= 720:
+        raise ValueError("A timer can be 1 to 720 minutes.")
+    if not 0 <= minutes <= 720:
+        raise ValueError("The minimum can be 0 to 720 minutes.")
+    return minutes, focus, brk, build_rules(cfg, profile)
+
+
+def start_time(at=None, delay=None, now=None):
+    """When a "start later" session begins: `delay` minutes from now, or the next `at` ("15:30")."""
+    now = now or datetime.now()
+    if (at in (None, "")) == (delay in (None, "")):
+        raise ValueError("Say when to start: in how many minutes, or at what time.")
+    if at not in (None, ""):
+        m = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", str(at).strip())
+        if not m:
+            raise ValueError("The time must look like 15:30 (24-hour clock).")
+        when = datetime.combine(now.date(), dtime(int(m.group(1)), int(m.group(2))))
+        if when <= now:
+            when += timedelta(days=1)  # 15:30 when it's already 16:00 means tomorrow
+        return when.timestamp()
+    delay = whole(delay)
+    if not 1 <= delay <= 1440:
+        raise ValueError("You can start it 1 minute to 24 hours from now.")
+    return now.timestamp() + delay * 60
+
+
 # ---------------------------------------------------------------- password
 
 def load_secret():
@@ -374,13 +414,105 @@ def check_pw(secret, pw):
 # ---------------------------------------------------------------- subjects
 
 PALETTE_SIZE = 8
+SUBJECTS_V1_COPY = STATE_DIR / "subjects.v1.json"   # the list as it was before subjects had ids
+_SUBJECTS_LOCK = threading.RLock()
+
+# subjects.json is a list in display order. Each subject:
+#   id       stable id; study time is recorded against it, so renaming keeps the time
+#   name     unique among all subjects, deleted ones included (case-insensitive)
+#   color    0-7 palette slot, or None (grey)
+#   deleted  true: hidden from the list, but its time still counts in totals and reports
+#   legacy   the name it had when ids were added: history lines from before then only
+#            carry a name, and are matched to the subject through this
+
+
+def _history_subject_names():
+    """Every subject name used in history.jsonl, lowercase -> first spelling seen."""
+    names = {}
+    for h in _history_lines():
+        if h.get("type") == "seg" and isinstance(h.get("subject"), str) and h["subject"].strip():
+            names.setdefault(h["subject"].lower(), h["subject"])
+        elif h.get("type") is None and "start" in h:  # v1 history line
+            names.setdefault("unsorted", "Unsorted")
+    return names
+
+
+def _migrate_subjects(subs):
+    """Give every subject an id. The first time, also turn names that only exist in
+    the history (subjects removed earlier, "Unsorted") into deleted subjects, so all
+    past time belongs to a subject and adding that name again brings it back."""
+    taken = {s.get("id") for s in subs}
+    first = not any(s.get("id") for s in subs)
+    changed = False
+    for s in subs:
+        if not s.get("id"):
+            s["id"] = _new_subject_id(taken)
+            s["legacy"] = s["name"]
+            changed = True
+    if first:
+        known = {s["name"].lower() for s in subs}
+        for low, name in _history_subject_names().items():
+            if low not in known:
+                subs.append({"id": _new_subject_id(taken), "name": clean_subject(name) or name,
+                             "color": None, "deleted": True, "legacy": name})
+                known.add(low)
+    return changed
+
+
+def _new_subject_id(taken):
+    while True:
+        i = secrets.token_hex(4)
+        if i not in taken:
+            taken.add(i)
+            return i
+
+
+def _clean_subject_entry(s):
+    if not isinstance(s, dict) or not clean_subject(s.get("name")):
+        return None
+    out = dict(s)
+    out["name"] = clean_subject(s["name"])
+    c = s.get("color")
+    out["color"] = c if isinstance(c, int) and not isinstance(c, bool) and 0 <= c < PALETTE_SIZE else None
+    if not s.get("deleted"):
+        out.pop("deleted", None)
+    return out
+
+
+def all_subjects():
+    """Every subject, deleted ones included, migrating an older subjects.json on the way."""
+    with _SUBJECTS_LOCK:
+        raw = load_json(SUBJECTS_FILE, None)
+        subs = [x for x in map(_clean_subject_entry, raw) if x] if isinstance(raw, list) else []
+        changed = subs != raw
+        if not subs and SUBJECTS_FILE.exists():
+            # unreadable: keep the file for the user instead of writing over it
+            try:
+                SUBJECTS_FILE.replace(SUBJECTS_FILE.with_name(f"subjects.broken-{int(time.time())}.json"))
+            except OSError:
+                pass
+        if not any(not s.get("deleted") for s in subs):
+            gen = next((s for s in subs if s["name"].lower() == "general"), None)
+            if gen:
+                gen.pop("deleted", None)
+            else:
+                subs.insert(0, {"name": "General", "color": 0})
+            changed = True
+        if any(not s.get("id") for s in subs):
+            if isinstance(raw, list) and raw and not SUBJECTS_V1_COPY.exists():
+                try:
+                    shutil.copyfile(SUBJECTS_FILE, SUBJECTS_V1_COPY)
+                except OSError as e:
+                    print(f"couldn't back up {SUBJECTS_FILE}: {e}", file=sys.stderr)
+            changed = _migrate_subjects(subs) or changed
+        if changed:
+            save_subjects(subs)
+        return subs
 
 
 def load_subjects():
-    subs = load_json(SUBJECTS_FILE, None)
-    if isinstance(subs, list) and subs:
-        return subs
-    return [{"name": "General", "color": 0}]
+    """The subjects in the list, in order (not the deleted ones)."""
+    return [s for s in all_subjects() if not s.get("deleted")]
 
 
 def save_subjects(subs):
@@ -393,42 +525,112 @@ def clean_subject(name):
 
 
 def find_subject(name):
-    """The saved spelling of a subject (case-insensitive), or None."""
+    """The saved spelling of a subject in the list (case-insensitive), or None."""
+    s = subject_by_name(name)
+    return s["name"] if s else None
+
+
+def subject_by_name(name, deleted=False):
     name = clean_subject(name).lower()
-    return next((s["name"] for s in load_subjects() if s["name"].lower() == name), None)
+    return next((s for s in all_subjects() if s["name"].lower() == name and bool(s.get("deleted")) == deleted), None)
 
 
-def edit_subjects(action, name, new_name=None, current=None):
-    name = clean_subject(name)
-    subs = load_subjects()
-    names = [s["name"].lower() for s in subs]
-    if not name:
-        raise ValueError("Type a subject name.")
-    if action == "add":
-        if name.lower() in names:
-            raise ValueError(f"You already have a subject called {name}.")
-        used = {s["color"] for s in subs}
-        color = next((i for i in range(PALETTE_SIZE) if i not in used), len(subs) % PALETTE_SIZE)
-        subs.append({"name": name, "color": color})
-    elif action == "remove":
-        if current and current.lower() == name.lower():
-            raise ValueError(f"You're studying {current} right now. Switch subject first.")
-        subs = [s for s in subs if s["name"].lower() != name.lower()]
-        if not subs:
-            raise ValueError("Keep at least one subject.")
-    elif action == "rename":
-        new_name = clean_subject(new_name)
-        if not new_name or new_name.lower() in names:
-            raise ValueError("Pick a new name that isn't already used.")
-        if current and current.lower() == name.lower():
-            raise ValueError(f"You're studying {current} right now. Rename it after the session.")
-        for s in subs:
-            if s["name"].lower() == name.lower():
-                s["name"] = new_name
-    else:
-        raise ValueError("Unknown subject action.")
-    save_subjects(subs)
-    return subs
+def subject_resolver():
+    """A function (subject_id, recorded name) -> the subject's name now. Time recorded
+    before subjects had ids is matched by the name it had then."""
+    subs = all_subjects()
+    by_id = {s["id"]: s["name"] for s in subs}
+    by_name = {}
+    for s in subs:
+        by_name.setdefault(s["name"].lower(), s["name"])
+    for s in subs:  # legacy names win: the name only meant that subject back then
+        if s.get("legacy"):
+            by_name[s["legacy"].lower()] = s["name"]
+
+    def resolve(sid, name):
+        if sid in by_id:
+            return by_id[sid]
+        name = str(name)
+        return by_name.get(name.lower(), name)
+    return resolve
+
+
+def edit_subjects(action, name=None, new_name=None, current=None, sid=None, color=None, to=None):
+    """Add, rename, recolor, move or remove a subject, picked by id (or by name).
+    `current` is the id of the subject being studied right now. Removing only hides a
+    subject: its time stays in the history and the totals. Returns (subjects, renamed)
+    where renamed is (old name, new name) or None."""
+    with _SUBJECTS_LOCK:
+        subs = all_subjects()
+        active = [s for s in subs if not s.get("deleted")]
+        renamed = None
+        if action == "add":
+            name = clean_subject(name)
+            if not name:
+                raise ValueError("Type a subject name.")
+            same = next((s for s in active if s["name"].lower() == name.lower()), None)
+            if same:
+                raise ValueError(f"You already have a subject called {same['name']}.")
+            used = {s["color"] for s in active}
+            free = next((i for i in range(PALETTE_SIZE) if i not in used), len(active) % PALETTE_SIZE)
+            old = next((s for s in subs if s["name"].lower() == name.lower()), None)
+            if old:  # a deleted subject: bring it back, with its time, at the end of the list
+                subs.remove(old)
+                old.pop("deleted", None)
+                if old["color"] is None or old["color"] in used:
+                    old["color"] = free
+                subs.insert(_after_last_active(subs), old)
+            else:
+                subs.insert(_after_last_active(subs),
+                            {"id": _new_subject_id({s["id"] for s in subs}), "name": name, "color": free})
+            save_subjects(subs)
+            return [s for s in subs if not s.get("deleted")], None
+
+        if sid:
+            target = next((s for s in active if s["id"] == sid), None)
+        else:
+            target = next((s for s in active if s["name"].lower() == clean_subject(name).lower()), None)
+        if not target:
+            raise ValueError("That subject isn't in your list any more. Reload the page.")
+        if action == "remove":
+            if current and current == target["id"]:
+                raise ValueError(f"You're studying {target['name']} right now. Switch subject first.")
+            if len(active) == 1:
+                raise ValueError("Keep at least one subject.")
+            target["deleted"] = True
+        elif action == "rename":
+            new_name = clean_subject(new_name)
+            if not new_name:
+                raise ValueError("Type a name.")
+            clash = next((s for s in subs if s["name"].lower() == new_name.lower() and s is not target), None)
+            if clash and clash.get("deleted"):
+                raise ValueError(f"You had a subject called {clash['name']} before. Add it as a new subject "
+                                 "to get it back with its time, or pick another name.")
+            if clash:
+                raise ValueError(f"You already have a subject called {clash['name']}.")
+            if new_name != target["name"]:
+                renamed = (target["name"], new_name)
+                target["name"] = new_name
+        elif action == "recolor":
+            if isinstance(color, bool) or not isinstance(color, int) or not 0 <= color < PALETTE_SIZE:
+                raise ValueError("Pick one of the colours.")
+            target["color"] = color
+        elif action == "move":
+            if isinstance(to, bool) or not isinstance(to, int):
+                raise ValueError("Say where to move it.")
+            to = max(0, min(len(active) - 1, to))
+            order = [s for s in active if s is not target]
+            order.insert(to, target)
+            slots = iter(order)  # deleted subjects keep their places in the file
+            subs = [next(slots) if not s.get("deleted") else s for s in subs]
+        else:
+            raise ValueError("Unknown subject action.")
+        save_subjects(subs)
+        return [s for s in subs if not s.get("deleted")], renamed
+
+
+def _after_last_active(subs):
+    return max((i + 1 for i, s in enumerate(subs) if not s.get("deleted")), default=0)
 
 
 # ---------------------------------------------------------------- history + stats
@@ -454,18 +656,28 @@ def _history_lines():
 
 
 def read_history():
+    """(segments as (start, end, subject name now), session summaries). Names are the
+    subjects' current names, so a renamed subject keeps its time."""
     segs, sessions = [], []
+    name = subject_resolver()
     for h in _history_lines():
         try:
             t = h.get("type")
             if t == "seg":
-                segs.append((float(h["start"]), float(h["end"]), str(h["subject"])))
+                segs.append((float(h["start"]), float(h["end"]), name(h.get("subject_id"), h["subject"])))
             elif t == "session":
+                ids = h.get("subject_ids")
+                subs = h.get("subjects") if isinstance(h.get("subjects"), list) else []
+                if isinstance(ids, list) and len(ids) == len(subs):
+                    h = dict(h, subjects=[name(i, n) for i, n in zip(ids, subs)])
+                else:
+                    h = dict(h, subjects=[name(None, n) for n in subs])
                 sessions.append(h)
             elif t is None and "start" in h:  # v1 history line
-                segs.append((float(h["start"]), float(h["end"]), "Unsorted"))
+                unsorted = name(None, "Unsorted")
+                segs.append((float(h["start"]), float(h["end"]), unsorted))
                 sessions.append({"type": "session", "mode": "timer", "start": h["start"], "end": h["end"],
-                                 "focus_seconds": h["end"] - h["start"], "subjects": ["Unsorted"],
+                                 "focus_seconds": h["end"] - h["start"], "subjects": [unsorted],
                                  "blocks": h.get("blocks", 0), "cycles": 1})
         except (ValueError, KeyError, TypeError, AttributeError):
             continue  # one bad line shouldn't hide the rest of your history
@@ -683,6 +895,11 @@ def upgrade_session(s):
     missing = [k for k in SESSION_KEYS if k not in s]
     if missing:
         raise KeyError(f"session file is missing {', '.join(missing)}")
+    if "subject_id" not in s:  # started before subjects had ids
+        sub = subject_by_name(s["subject"]) or subject_by_name(s["subject"], deleted=True)
+        s["subject_id"] = sub["id"] if sub else None
+        s["subject_ids"] = [(subject_by_name(n) or subject_by_name(n, deleted=True) or {}).get("id")
+                            for n in s["subjects"]]
     return s
 
 
@@ -702,6 +919,10 @@ class State:
         self.notice = None
         self._wall, self._mono, self._boot = _clocks()
         STATE_DIR.mkdir(parents=True, exist_ok=True)
+        self.pending = load_json(PENDING_FILE, None)
+        if not (isinstance(self.pending, dict) and isinstance(self.pending.get("at"), (int, float))
+                and self.pending.get("mode") in MODES):
+            self.pending = None
         self.key = seal_key()
         try:
             self.session, self.notice = self._load()
@@ -792,10 +1013,12 @@ class State:
         if s and s.get("seg_start"):
             if now - s["seg_start"] >= 5:
                 append_history({"type": "seg", "sid": s["id"], "subject": s["subject"],
-                                "start": s["seg_start"], "end": now})
+                                "subject_id": s.get("subject_id"), "start": s["seg_start"], "end": now})
                 s["focus_seconds"] += now - s["seg_start"]
-                if s["subject"] not in s["subjects"]:
+                ids, sid = s.setdefault("subject_ids", [None] * len(s["subjects"])), s.get("subject_id")
+                if not (sid in ids if sid else s["subject"] in s["subjects"]):
                     s["subjects"].append(s["subject"])
+                    ids.append(sid)
             s["seg_start"] = None
 
     def _end(self, now):
@@ -803,7 +1026,7 @@ class State:
         self._close_seg(now)
         append_history({"type": "session", "sid": s["id"], "mode": s["mode"], "start": s["started"],
                         "end": now, "focus_seconds": round(s["focus_seconds"]),
-                        "subjects": s["subjects"], "blocks": s["blocks"],
+                        "subjects": s["subjects"], "subject_ids": s.get("subject_ids", []), "blocks": s["blocks"],
                         "cycles": (s.get("pomo") or {}).get("cycle", 1)})
         self.session = None
         self.notice = None
@@ -882,43 +1105,28 @@ class State:
             return (s["seg_start"], self._sync(), s["subject"]) if s and s.get("seg_start") else None
 
     # -- actions
-    def start(self, mode, subject, profile, minutes=0, focus=None, brk=None, why=""):
+    def start(self, mode, subject, profile, minutes=0, focus=None, brk=None, why="", loud=False):
         cfg = load_config()
         with self.lock:
             if self.session:
                 raise ValueError("A session is already running.")
-            if mode not in MODES:
-                raise ValueError("Pick timer, count up or pomodoro.")
-            d = pomo_defaults(cfg)
-            if mode == "pomodoro":
-                focus, brk = whole(focus, "Focus") or d["focus"], whole(brk, "Break") or d["break"]
-                if not (1 <= focus <= 240 and 1 <= brk <= 120):
-                    raise ValueError("Focus blocks can be 1 to 240 minutes and breaks 1 to 120 minutes.")
-                minutes = focus
-            minutes = whole(minutes)
-            if mode == "timer" and not 1 <= minutes <= 720:
-                raise ValueError("A timer can be 1 to 720 minutes.")
-            if not 0 <= minutes <= 720:
-                raise ValueError("The minimum can be 0 to 720 minutes.")
-            rules = build_rules(cfg, profile)
+            minutes, focus, brk, rules = check_start(cfg, mode, profile, minutes, focus, brk)
             # only touch the subject list once everything else is valid
-            subject = clean_subject(subject)
-            if not subject:
-                subject = load_subjects()[0]["name"]
-            elif not find_subject(subject):
-                edit_subjects("add", subject)
-            subject = find_subject(subject) or subject
+            sub = self._subject(subject) if clean_subject(subject) else load_subjects()[0]
+            subject = sub["name"]
             now = self._sync()
             self.session = {
                 "id": secrets.token_hex(6), "mode": mode, "profile": profile,
                 "rules": rules, "secret": load_secret(), "max_hours": max_hours(cfg),
                 "started": now, "phase": "focus", "phase_started": now, "target": minutes * 60,
-                "subject": subject, "seg_start": now, "subjects": [subject],
+                "subject": subject, "subject_id": sub["id"], "seg_start": now,
+                "subjects": [subject], "subject_ids": [sub["id"]],
                 "focus_seconds": 0.0, "blocks": 0, "reached_note": minutes == 0, "last_seen": now,
                 "pomo": {"focus": focus, "break": brk, "cycle": 1, "break_ends": None,
                          "next_focus": focus, "warned": False} if mode == "pomodoro" else None,
             }
             self.notice = None
+            self._set_pending(None)  # starting now replaces a session set to start later
             self.heartbeats.clear()
             append_history({"type": "open", "sid": self.session["id"], "at": now, "session": self.session})
             self._save()
@@ -929,7 +1137,76 @@ class State:
                 pass
         what = {"timer": f"{minutes} min timer", "countup": "count-up",
                 "pomodoro": f"pomodoro {focus}/{brk}"}[mode]
-        notify(f"{why}Locked in: {subject}, {what}.")
+        notify(f"{why}Locked in: {subject}, {what}.", urgent=loud, sound=loud)
+
+    # -- start later
+    def _set_pending(self, p):
+        self.pending = p
+        try:
+            if p:
+                write_atomic(PENDING_FILE, json.dumps(p))
+            else:
+                PENDING_FILE.unlink(missing_ok=True)
+        except OSError as e:
+            print(f"couldn't write {PENDING_FILE}: {e}", file=sys.stderr)
+
+    def plan(self, mode, subject, profile, minutes=0, focus=None, brk=None, at=None, delay=None):
+        """Set a session to start by itself later. Nothing is locked until it starts.
+        Setting another one replaces it."""
+        cfg = load_config()
+        minutes, focus, brk, _ = check_start(cfg, mode, profile, minutes, focus, brk)
+        when = start_time(at, delay)
+        subject = clean_subject(subject)
+        subject = (find_subject(subject) or subject) if subject else load_subjects()[0]["name"]
+        with self.lock:
+            if self.session:
+                raise ValueError("A session is already running.")
+            now = time.time()
+            lead = when - now
+            # warn 5 min ahead, or 1 min ahead for short waits, so you can wrap up
+            warn = 300 if lead > 600 else 60 if lead > 180 else 0
+            p = {"at": when, "set": now, "warn_before": warn, "warned": False, "mode": mode,
+                 "minutes": minutes, "focus": focus, "break": brk or 0, "subject": subject, "profile": profile}
+            self._set_pending(p)
+        what = describe_entry(p)
+        notify(f"{what[:1].upper()}{what[1:]} starts at {datetime.fromtimestamp(when):%H:%M}.")
+
+    def cancel_plan(self):
+        with self.lock:
+            if not self.pending:
+                raise ValueError("Nothing is set to start.")
+            self._set_pending(None)
+
+    def check_pending(self):
+        """Called by the enforcer loop: warn shortly before, then start the session."""
+        with self.lock:
+            p = self.pending
+            if not p:
+                return
+            now = time.time()
+            left = p["at"] - now
+            due = left <= 0
+            warn = not due and not p.get("warned") and left <= p.get("warn_before", 0)
+            if warn:
+                p["warned"] = True
+                self._set_pending(p)
+            if due:
+                self._set_pending(None)
+            running = bool(self.session)
+        what, at = describe_entry(p), f"{datetime.fromtimestamp(p['at']):%H:%M}"
+        if warn:  # notify-send can take a moment: not while holding the lock
+            notify(f"In {math.ceil(left / 60)} min: {what}. Wrap up what you're doing.", key="later-warn", urgent=True)
+        if not due:
+            return
+        if now - p["at"] > 900:
+            return notify(f"Didn't start the {what} set for {at}: the laptop was off or asleep then.")
+        if running:
+            return notify(f"Skipped the {what} set for {at}: a session is already running.")
+        try:
+            self.start(p["mode"], p["subject"], p["profile"], minutes=p["minutes"], focus=p["focus"],
+                       brk=p["break"], why="Time to start. ", loud=True)
+        except ValueError as err:
+            notify(f"Couldn't start the {what} set for {at}: {err}", urgent=True)
 
     def set_target(self, minutes, given=None):
         with self.lock:
@@ -963,24 +1240,51 @@ class State:
             s["reached_note"] = False
             self._save()
 
+    @staticmethod
+    def _subject(name):
+        """The subject called `name` in the list, added (or brought back) if it isn't."""
+        if not find_subject(name):
+            edit_subjects("add", name)
+        return subject_by_name(name)
+
     def switch_subject(self, subject):
-        subject = clean_subject(subject)
-        if not subject:
+        if not clean_subject(subject):
             raise ValueError("Pick a subject.")
         self._need()
-        if not find_subject(subject):
-            edit_subjects("add", subject)
-        subject = find_subject(subject) or subject
+        sub = self._subject(subject)
         with self.lock:
             self._need()
-            if self.session["subject"] == subject:
+            if self.session.get("subject_id") == sub["id"] or self.session["subject"] == sub["name"]:
                 return  # already on it; don't split the time into a new segment
             now = self._sync()
             self._close_seg(now)
-            self.session["subject"] = subject
+            self.session["subject"], self.session["subject_id"] = sub["name"], sub["id"]
             if self.session["phase"] == "focus":
                 self.session["seg_start"] = now
             self._save()
+
+    def edit_subject(self, action, sid=None, name=None, new_name=None, color=None, to=None):
+        with self.lock:
+            s = self.session
+            current = s.get("subject_id") if s else None
+            if s and not current and action in ("remove", "rename"):  # session from before ids
+                cur = subject_by_name(s["subject"])
+                current = cur["id"] if cur else None
+            _, renamed = edit_subjects(action, name, new_name, current=current, sid=sid, color=color, to=to)
+            if not renamed:
+                return
+            old, new = renamed
+            if s and s["subject"] == old:
+                s["subject"] = new
+                self._save()
+            if self.pending and self.pending.get("subject") == old:
+                self._set_pending(dict(self.pending, subject=new))
+        last = load_json(LAST_FILE, None)  # so "start like your last session" finds it
+        if isinstance(last, dict) and last.get("subject") == old:
+            try:
+                write_atomic(LAST_FILE, json.dumps(dict(last, subject=new)))
+            except OSError:
+                pass
 
     def start_break(self, brk, next_focus, given=None):
         with self.lock:
@@ -1092,6 +1396,7 @@ class State:
             if s:
                 pub = {k: s[k] for k in ("id", "mode", "profile", "started", "phase", "phase_started",
                                          "target", "subject", "blocks", "pomo", "subjects")}
+                pub["subject_id"] = s.get("subject_id")
                 pub["reached"] = self._reached(now)
                 pub["needs_password"] = bool(s.get("secret"))
                 pub["focus_seconds"] = s["focus_seconds"] + (now - s["seg_start"] if s.get("seg_start") else 0)
@@ -1122,6 +1427,9 @@ class State:
         out["desktop"] = desktop_cfg(cfg)
         out["platform"] = PLATFORM
         out["next_scheduled"] = next_scheduled(schedule_cfg(cfg))
+        p = self.pending
+        out["pending"] = dict({k: p[k] for k in ("at", "mode", "minutes", "focus", "break", "subject", "profile")},
+                              text=describe_entry(p)) if p else None
         out["last"] = load_json(LAST_FILE, None)
         out["stats"] = compute_stats(live, goal)
         return out
@@ -2091,6 +2399,7 @@ def enforcer_loop(state, jobs, interval):
     while True:
         try:
             state.tick()
+            state.check_pending()
             s = state.session
             if s and state.locked():
                 if not enforce_desktop(state, s["rules"]) and not warned:
@@ -2173,6 +2482,12 @@ def make_handler(state, jobs=None):
                     state.start(d.get("mode", "timer"), d.get("subject"),
                                 d.get("profile") or load_config().get("default_profile", "general"),
                                 d.get("minutes", 0), d.get("focus"), d.get("break"))
+                elif path == "/api/later":
+                    state.plan(d.get("mode", "timer"), d.get("subject"),
+                               d.get("profile") or load_config().get("default_profile", "general"),
+                               d.get("minutes", 0), d.get("focus"), d.get("break"), d.get("at"), d.get("in"))
+                elif path == "/api/later/cancel":
+                    state.cancel_plan()
                 elif path == "/api/minimum":
                     state.set_target(d.get("minutes", 0), d.get("secret"))
                 elif path == "/api/extend":
@@ -2186,9 +2501,8 @@ def make_handler(state, jobs=None):
                 elif path == "/api/stop":
                     state.stop(d.get("secret"))
                 elif path == "/api/subjects":
-                    s = state.session
-                    edit_subjects(d.get("action"), d.get("name"), d.get("new_name"),
-                                  current=s["subject"] if s else None)
+                    state.edit_subject(d.get("action"), sid=d.get("id"), name=d.get("name"),
+                                       new_name=d.get("new_name"), color=d.get("color"), to=d.get("to"))
                 elif path == "/api/block":
                     state.add_block()
                     return self._send(200, {"ok": True})
@@ -2301,11 +2615,18 @@ def hm(sec):
     return f"{h}h {m:02d}m" if h else f"{m}m {sec % 60:02d}s"
 
 
+def pending_line(st):
+    p = st.get("pending")
+    if not p:
+        return ""
+    return f"Starts at {datetime.fromtimestamp(p['at']):%H:%M} (in {hm(p['at'] - st['now'])}): {p['text']}."
+
+
 def status_line(st):
     """One line describing the session, for the CLI, notifications and Waybar tooltips."""
     s = st["session"]
     if not s:
-        return "Not studying right now."
+        return pending_line(st) or "Not studying right now."
     el = st["now"] - s["phase_started"]
     if s["phase"] == "break":
         p = s["pomo"]
@@ -2320,7 +2641,7 @@ def status_line(st):
 def print_status(st):
     s = st["session"]
     if not s:
-        print("Not studying right now.")
+        print(pending_line(st) or "Not studying right now.")
     else:
         el = st["now"] - s["phase_started"]
         if s["phase"] == "break":
@@ -2362,6 +2683,11 @@ def waybar_json(st, err=None):
         return {"text": "", "class": "off"}
     s, stt = st["session"], st["stats"]
     today = f"Today {human(stt['today'])}" + (f" of {human(stt['goal'])}" if stt.get("goal") else "")
+    if not s and st.get("pending"):
+        p = st["pending"]
+        return {"text": f"{p['subject']} in {clock(p['at'] - st['now'])}",
+                "tooltip": f"{p['text'][:1].upper()}{p['text'][1:]} starts at {datetime.fromtimestamp(p['at']):%H:%M}. "
+                           f"Nothing is locked until then.\n{today}", "class": "planned"}
     if not s:
         text = short_hm(stt["today"]) + (f" / {short_hm(stt['goal'])}" if stt.get("goal") else " today")
         tip = "Not studying. " + today + "."
@@ -2394,7 +2720,7 @@ def cmd_waybar(follow):
         sys.exit("Waybar is Linux-only. On Windows, use the dashboard or the keyboard shortcuts in Settings.")
     st, err, fetched = None, None, 0
     while True:
-        if time.time() - fetched >= 5 or (st and st.get("session") and _phase_over(st)):
+        if time.time() - fetched >= 5 or (st and (st.get("session") or st.get("pending")) and _phase_over(st)):
             try:
                 st, err = api("GET", "/api/status", quiet=True), None
                 st["_local"] = time.time()
@@ -2414,6 +2740,8 @@ def cmd_waybar(follow):
 
 def _phase_over(st):
     s = st["session"]
+    if not s:
+        return st["now"] >= st["pending"]["at"]
     if s["phase"] == "break":
         return st["now"] >= s["pomo"]["break_ends"]
     return not s["reached"] and st["now"] - s["phase_started"] >= s["target"]
@@ -2514,6 +2842,9 @@ def main():
     p = sub.add_parser("pomo"); p.add_argument("--focus", type=int); p.add_argument("--break", dest="brk", type=int)
     for x in (t, c, p):
         x.add_argument("-s", "--subject"); x.add_argument("-p", "--profile")
+        later = x.add_mutually_exclusive_group()
+        later.add_argument("--in", dest="delay", type=parse_minutes, help="start it this long from now (20, 1h30m)")
+        later.add_argument("--at", help="start it at this time (15:30)")
     b = sub.add_parser("break"); b.add_argument("--break", dest="brk", type=int); b.add_argument("--next", type=int)
     sub.add_parser("skip-break")
     sj = sub.add_parser("subject"); sj.add_argument("name")
@@ -2522,7 +2853,7 @@ def main():
     r = sub.add_parser("report"); r.add_argument("--weeks-ago", type=int, default=0)
     x = sub.add_parser("export"); x.add_argument("what", choices=["sessions", "subjects", "days"])
     w = sub.add_parser("waybar"); w.add_argument("--follow", action="store_true")
-    for name in ("status", "stats", "stop", "passwd", "harden", "quick", "break-or-resume", "next-subject"):
+    for name in ("status", "stats", "stop", "cancel", "passwd", "harden", "quick", "break-or-resume", "next-subject"):
         sub.add_parser(name)
     a = ap.parse_args()
 
@@ -2558,6 +2889,9 @@ def main():
             body["minutes"] = a.min
         else:
             body.update(focus=a.focus, **{"break": a.brk})
+        if a.delay is not None or a.at:
+            body.update({"in": a.delay, "at": a.at})
+            return print_status(api("POST", "/api/later", body))
         return print_status(api("POST", "/api/start", body))
     if a.cmd == "break":
         st = api("GET", "/api/status")
@@ -2574,6 +2908,9 @@ def main():
         return print_status(with_password("POST", "/api/minimum", {"minutes": a.duration}))
     if a.cmd == "extend":
         return print_status(api("POST", "/api/extend", {"minutes": a.duration}))
+    if a.cmd == "cancel":
+        api("POST", "/api/later/cancel", {})
+        return print("Cancelled. Nothing will start.")
     if a.cmd == "stop":
         with_password("POST", "/api/stop", {})
         return print("Session saved. Apps unlocked.")

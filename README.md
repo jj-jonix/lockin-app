@@ -44,11 +44,15 @@ Time the laptop spends asleep, or switched off, doesn't count toward the minimum
 
 ## Subjects, goal and reports
 
-Pick a subject before you start, or switch mid-session. The dashboard shows today against your **daily goal**, your streak (days in a row at your goal, or 20+ min without one), time per subject, a 16-week grid, a **weekly report** you can page back through (total, change from the week before, best day, goal days, blocked attempts) and recent sessions. On Sunday at 8 pm you get the week's summary as a notification.
+The dashboard opens on today's total and your list of subjects, each with its time today. Pick timer, count up or pomodoro above the list, then press **Start** next to a subject. While you study, that subject's time and the day's total tick up, and the other subjects say **Switch**: switching moves the clock to another subject without ending the session.
+
+**Edit subjects** below the list lets you rename, recolour, reorder and delete them. Renaming keeps a subject's time. Deleting only takes it off the list: its time stays in your totals, reports and CSV exports, and adding a subject with the same name brings it back with its time.
+
+Your **daily goal** shows under today's total. Further down are your streak (days in a row at your goal, or 20+ min without one), time per subject, a 16-week grid, a **weekly report** you can page back through (total, change from the week before, best day, goal days, blocked attempts) and recent sessions. On Sunday at 8 pm you get the week's summary as a notification.
 
 Download everything as CSV from the bottom of the dashboard, or with `lockin export sessions|subjects|days`.
 
-Press `?` on the dashboard for keyboard shortcuts (Space to start, 1–9 for subjects, S to stop, B for breaks).
+Press `?` on the dashboard for keyboard shortcuts (Space to start your last subject, 1–9 then Enter to start another, S to stop, B for breaks).
 
 ## Settings
 
@@ -57,6 +61,20 @@ The Settings page edits the daily goal, pomodoro lengths, default profile, allow
 Changes are saved in `~/.config/lockin/settings.json`, which is merged over `config.toml`. `config.toml` itself is never rewritten, so your comments stay. Before each save the old files are copied to `~/.config/lockin/backups/`. "Undo all changes made on this page" deletes `settings.json` (after a backup).
 
 The early-quit password can't be changed from the website. Use `lockin passwd` and `sudo lockin harden`.
+
+## Start later
+
+On the dashboard, press **Start later** above the subject list and say when: in so many minutes, or at a time (type either one and the other follows). Then press **Start at …** next to a subject. The page then counts down to the start. Nothing is locked while you wait. You can **Start now** or **Cancel** at any time without the password. When the time comes the session starts by itself, with a sound. If you're waiting more than 3 minutes you get a notification 1 minute before, and 5 minutes before if you're waiting more than 10.
+
+From a terminal, add `--in` or `--at` to any session command:
+
+```fish
+lockin timer 50 --in 20 -s Physics     # 20 min from now
+lockin pomo --at 15:30                 # at 15:30 (tomorrow if that's already passed)
+lockin cancel
+```
+
+Only one session can wait at a time. Setting another replaces it, and starting a session by hand cancels it. If the laptop is asleep or off at that time, it still starts within 15 minutes of waking up. After that it's dropped and you get a notification.
 
 ## Scheduled sessions
 
@@ -75,7 +93,7 @@ Add this module to your Waybar config and put `"custom/lockin"` in a module list
 }
 ```
 
-Classes for styling: `focus`, `over`, `break`, `idle`, `offline`. Turning Waybar off in Settings hides the module without editing Waybar.
+Classes for styling: `focus`, `over`, `break`, `planned` (set to start later), `idle`, `offline`. Turning Waybar off in Settings hides the module without editing Waybar.
 
 Turn on **keyboard shortcuts** in Settings and lockin adds them with `hyprctl` while it runs (your `hyprland.conf` isn't changed). Defaults: `SUPER ALT L` start a session like your last one, `SUPER ALT B` break or back to work, `SUPER ALT S` next subject. Pick keys you don't already use.
 
@@ -85,6 +103,8 @@ Turn on **keyboard shortcuts** in Settings and lockin adds them with `hyprctl` w
 lockin timer 50 -s Physics
 lockin countup --min 1h -s Maths
 lockin pomo --focus 50 --break 10 -s Chemistry
+lockin timer 50 --in 20                # start later (--at 15:30 works too)
+lockin cancel                          # cancel it before it starts
 lockin quick                           # same as your last session
 lockin break --break 10 --next 50      # when a block's time is up
 lockin break-or-resume | lockin skip-break

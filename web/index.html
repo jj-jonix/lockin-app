@@ -27,7 +27,7 @@
      fields just above and below it. The clock is only for looking at: let clicks through. */
   pointer-events: none; position: relative; z-index: 0;
 }
-.modes, .subjects, .sentence, .row, #actions { position: relative; z-index: 1; }
+.modes, .sentence, .row, #actions, .status, .slist, .of, .now-on, .goal { position: relative; z-index: 1; }
 .clock .d { display: inline-block; width: 1ch; text-align: center; }
 .clock .c { display: inline-block; width: .42ch; text-align: center; position: relative; top: -.06em; }
 .clock .p { display: inline-block; width: 1.05ch; text-align: left; }
@@ -36,18 +36,43 @@
 .clock.break { color: var(--text); padding: 0 8px; margin-left: -12px;
   background: linear-gradient(176deg, transparent 22%, var(--hl) 22%, var(--hl) 84%, transparent 84%); }
 
-.subjects { display: flex; flex-wrap: wrap; gap: 4px 22px; align-items: baseline; margin: 4px 0 16px; }
-.subj { background: none; border: 0; padding: 2px 0; font-weight: 700; color: var(--pencil);
-        display: inline-flex; align-items: center; gap: 8px; max-width: 100%; }
-.subj i { width: 10px; height: 10px; background: var(--sc); border-radius: 2px; flex: none; }
-.subj span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.subj:hover { color: var(--text); }
-.subj[aria-pressed="true"] { color: var(--text); box-shadow: inset 0 -2px var(--sc); }
-.add-subject { display: inline-flex; gap: 10px; align-items: baseline; }
-.add-subject .line-input { width: 12ch; }
+/* today's total: the big clock when nothing runs, one line above the session clock otherwise */
+.total-label { margin: 0; }
+#total-clock { margin-top: 2px; }
+.of { color: var(--pencil); margin: 0 0 4px; }
+#desk .goal { margin: 0; }
+#desk .meter { margin: 6px 0 0; }
+#setup, #waiting, #live { margin-top: 40px; }
+.now-on { display: flex; width: fit-content; align-items: center; gap: 8px; margin: 0; font-weight: 700; max-width: 100%;
+          box-shadow: inset 0 -2px var(--sc); }
+.now-on i, .srow i.mark { width: 10px; height: 10px; background: var(--sc); border-radius: 2px; flex: none; }
+.now-on span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* the subject list: one ruled line per subject, like a page of the notebook */
+.slist { list-style: none; padding: 0; margin: 44px 0 0; max-width: 680px; }
+.srow { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto minmax(8ch, auto); align-items: center;
+        gap: 0 16px; min-height: 56px; border-top: 1px solid var(--rule); }
+.slist > li:last-child { border-bottom: 1px solid var(--rule); }
+.srow .name { font-weight: 700; font-size: 19px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.srow .t { font: 700 28px/1 var(--display); letter-spacing: .3px; font-variant-numeric: tabular-nums; color: var(--text); text-align: right; }
+.srow .t.zero { color: var(--faint); }
+.srow .go { text-align: right; white-space: nowrap; }
+.srow.on .name span { box-shadow: inset 0 -2px var(--sc); }
+.srow.on .t { color: var(--ink); }
+.srow .state { color: var(--margin); font-weight: 700; font-size: 15px; }
+.srow.edit { grid-template-columns: 10px minmax(10ch, 1fr) auto; padding: 8px 0; }
+.srow.edit .line-input, .srow.add .line-input { width: 100%; max-width: 28ch; font-weight: 700; }
+.srow.add { grid-template-columns: 10px minmax(10ch, 1fr) auto; }
+.tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 16px; font-size: 15px; }
+.swatches { display: inline-flex; gap: 5px; }
+.swatches button { width: 16px; height: 16px; border: 0; padding: 0; background: var(--sc); border-radius: 2px; }
+.swatches button[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--page), 0 0 0 3.5px var(--text); }
+.list-foot { margin-top: 12px; }
 
 .sentence { font-size: 24px; line-height: 1.8; margin: 2px 0 6px; max-width: 44ch; }
 .sentence .inline-num { font-size: inherit; width: 2.8ch; padding: 0; }
+.sentence .inline-time { font: inherit; width: 5.2ch; padding: 0; }
+.sentence .inline-time::-webkit-calendar-picker-indicator { display: none; }
 .row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px 24px; margin: 16px 0; }
 .group { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; max-width: 100%; min-width: 0; }
 .group select { min-width: 0; flex: 1 1 auto; width: 100%; }
@@ -124,6 +149,9 @@ dialog dt { text-align: right; } dialog dd { margin: 0; color: var(--pencil); }
   .log .opt { display: none; }
   .log td { padding-right: 10px; font-size: 15px; }
   .goal .big { font-size: 38px; }
+  .srow { gap: 0 12px; }
+  .srow .t { font-size: 24px; }
+  .srow.edit .tools { grid-column: 2 / -1; justify-content: flex-start; }
 }
 </style>
 </head>
@@ -141,47 +169,73 @@ dialog dt { text-align: right; } dialog dd { margin: 0; color: var(--pencil); }
     <p class="banner hide" id="banner" role="status"></p>
     <p class="banner hide" id="notice" role="status"></p>
 
-    <!-- ===== not studying: set up a session ===== -->
-    <section class="hero" id="setup">
+    <section class="hero" id="desk">
+    <!-- ===== today's total ===== -->
+    <p class="label total-label" id="total-label">Today</p>
+    <div class="clock" id="total-clock" aria-hidden="true"></div>
+    <div class="goal hide" id="total-line"><span class="label">Today</span><span class="big num" id="total-small"></span></div>
+    <p class="of" id="goal-of"></p>
+    <div class="meter hide" id="meter"><i></i></div>
+
+    <!-- ===== not studying: how the next session runs ===== -->
+    <div id="setup">
       <div class="modes" role="group" aria-label="Session type">
         <button data-mode="timer">Timer</button>
         <button data-mode="countup">Count up</button>
         <button data-mode="pomodoro">Pomodoro</button>
       </div>
-      <div class="clock idle" id="preview" aria-hidden="true"></div>
 
       <p class="sentence" data-for="timer">Study for <input class="inline-num" id="t-min" type="number" min="1" max="720" value="50" aria-label="Minutes"> minutes.</p>
       <p class="sentence" data-for="countup">Count up, locked, for at least <input class="inline-num" id="c-min" type="number" min="0" max="720" value="0" aria-label="Minimum minutes"> minutes.</p>
       <p class="sentence" data-for="pomodoro">Study in <input class="inline-num" id="p-focus" type="number" min="1" max="240" value="50" aria-label="Focus minutes"> minute blocks with <input class="inline-num" id="p-break" type="number" min="1" max="120" value="10" aria-label="Break minutes"> minute breaks.</p>
 
-      <div class="subjects" id="pick"></div>
+      <p class="sentence hide" id="later">Start in <input class="inline-num" id="l-in" type="number" min="1" max="1440" value="15" aria-label="Start in how many minutes"> minutes, at <input class="line-input inline-time" id="l-at" type="time" aria-label="Start at"></p>
 
       <div class="row">
-        <button class="btn" id="start">Start</button>
         <span class="group"><label class="label" for="profile">Blocking</label><select class="line-input" id="profile"></select></span>
+        <button class="link" id="later-toggle">Start later</button>
       </div>
       <p class="hint" data-for="timer">At zero it keeps counting up and everything stays locked until you stop.</p>
       <p class="hint" data-for="countup">Leave it at 0 to stop whenever you like. You can raise the minimum while it runs.</p>
       <p class="hint" data-for="pomodoro">When a block ends you get a notification and the clock keeps counting. You start each break yourself, and the next block starts by itself when the break is over.</p>
       <p class="hint hide" id="next-sched"></p>
-      <div class="err" id="err-start" role="alert"></div>
-    </section>
+    </div>
+
+    <!-- ===== set to start later ===== -->
+    <div class="hide" id="waiting">
+      <p class="status" id="wait-what"></p>
+      <div class="clock idle" id="wait-clock"></div>
+      <p class="hint">Nothing is locked until then. Starting another session now replaces this one.</p>
+      <div class="row">
+        <button class="btn" id="wait-now">Start now</button>
+        <button class="link" id="wait-cancel">Cancel</button>
+      </div>
+      <div class="err" id="err-wait" role="alert"></div>
+    </div>
 
     <!-- ===== studying ===== -->
-    <section class="hero hide" id="live">
-      <div class="subjects" id="switch"></div>
+    <div class="hide" id="live">
+      <p class="now-on" id="now-on"></p>
       <div class="clock" id="clock"></div>
       <div class="ruler" id="ruler"><div class="ticks"></div><div class="fill"></div><span class="lbl"></span></div>
       <p class="status" id="status"></p>
       <div id="actions"></div>
       <div class="err" id="err-live" role="alert"></div>
+    </div>
+
+    <!-- ===== subjects: start one, or switch to it mid-session ===== -->
+    <ol class="slist" id="slist" aria-label="Subjects"></ol>
+    <div class="row list-foot">
+      <button class="link" id="add-open">New subject</button>
+      <button class="link" id="edit-subjects">Edit subjects</button>
+    </div>
+    <p class="hint hide" id="edit-hint">Deleting a subject takes it off this list. Its time stays in your totals and reports, and adding a subject with the same name brings it back.</p>
+    <div class="err" id="err-list" role="alert"></div>
     </section>
 
-    <!-- ===== today ===== -->
+    <!-- ===== totals ===== -->
     <section class="section" id="today-sec">
-      <h2>Today</h2>
-      <div class="goal"><span class="big num" id="today-big">0 min</span><span class="of" id="goal-of"></span></div>
-      <div class="meter hide" id="meter"><i></i></div>
+      <h2>Totals</h2>
       <p class="sub" id="today-sub"></p>
       <div class="two">
         <div>
@@ -189,8 +243,6 @@ dialog dt { text-align: right; } dialog dd { margin: 0; color: var(--pencil); }
             <thead><tr><th>Subject</th><th>Today</th><th>This week</th><th>All time</th></tr></thead>
             <tbody id="ledger"></tbody>
           </table>
-          <div class="row"><button class="link" id="edit-subjects">Edit subjects</button></div>
-          <div class="err" id="err-sub" role="alert"></div>
         </div>
         <div>
           <h2 class="minor">Last 16 weeks</h2>
@@ -234,9 +286,9 @@ dialog dt { text-align: right; } dialog dd { margin: 0; color: var(--pencil); }
 <dialog id="keys" aria-labelledby="keys-title">
   <h2 id="keys-title">Keyboard shortcuts</h2>
   <dl>
-    <dt><kbd>Space</kbd></dt><dd>Start a session</dd>
+    <dt><kbd>Space</kbd></dt><dd>Start your last subject (or start the waiting session now)</dd>
     <dt><kbd>T</kbd> <kbd>C</kbd> <kbd>P</kbd></dt><dd>Timer, count up or pomodoro</dd>
-    <dt><kbd>1</kbd>–<kbd>9</kbd></dt><dd>Pick or switch subject</dd>
+    <dt><kbd>1</kbd>–<kbd>9</kbd></dt><dd>Go to a subject, then <kbd>Enter</kbd> to start it. While studying: switch to it</dd>
     <dt><kbd>S</kbd></dt><dd>Stop and save, once the minimum is done</dd>
     <dt><kbd>B</kbd></dt><dd>Start the break, or end it early</dd>
     <dt><kbd>E</kbd></dt><dd>Add 5 minutes</dd>
@@ -258,8 +310,9 @@ const post = (path, body) => fetch(path, { method: "POST", headers: { "Content-T
     return j;
   });
 
-let S = null, offset = 0, mode = "timer", picked = null, editing = false, liveKey = "", statsKey = "";
+let S = null, offset = 0, mode = "timer", picked = null, editing = false, liveKey = "", actKey = "", statsKey = "";
 let lastRefetch = 0, weeksAgo = 0, adding = false;
+let later = false, laterBy = "in";  // "in": minutes from now, "at": a time of day; the last one typed wins
 const now = () => (Date.now() + offset) / 1000;
 const DAY = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
@@ -303,8 +356,8 @@ function setClock(el, text, cls) {
   if (el.dataset.fit !== k) { el.dataset.fit = k; fitClock(el); }
 }
 const refit = () => document.querySelectorAll(".clock").forEach(el => { el.dataset.fit = ""; });
-addEventListener("resize", () => { refit(); tick(); renderPreview(); });
-document.fonts?.addEventListener?.("loadingdone", () => { refit(); tick(); renderPreview(); });
+addEventListener("resize", () => { refit(); tick(); });
+document.fonts?.addEventListener?.("loadingdone", () => { refit(); tick(); });
 
 /* ---------- theme + date */
 function setTheme(t) {
@@ -331,60 +384,143 @@ function banner(id, html) {
   $(id).classList.toggle("hide", !html);
 }
 
-/* ---------- subjects (shared by setup and live) */
-function subjectPicker(el, active, onPick) {
-  el.innerHTML = S.subjects.map((s, i) =>
-    `<button class="subj" style="--sc:var(--c${s.color % 8})" aria-pressed="${s.name === active}" data-s="${esc(s.name)}" title="${esc(s.name)}${i < 9 ? ` (${i + 1})` : ""}"><i></i><span>${esc(s.name)}</span></button>`).join("")
-    + (adding ? `<span class="add-subject"><input class="line-input" id="new-subject" maxlength="40" placeholder="Subject name" aria-label="New subject"><button class="link strong" id="add-ok">Add</button><button class="link" id="add-cancel">Cancel</button></span>`
-              : `<button class="link" id="add-open">New subject</button>`);
-  el.querySelectorAll("[data-s]").forEach(b => b.onclick = () => { if (b.dataset.s !== active) onPick(b.dataset.s); });
-  const errBox = S.session ? $("err-live") : $("err-start");
-  if (adding) {
-    const inp = el.querySelector("#new-subject");
-    const add = () => {
+/* ---------- the subject list: start one, or switch to it mid-session */
+const COLOURS = ["Blue", "Red", "Green", "Ink", "Purple", "Orange", "Teal", "Brown"];
+const hms = sec => {  // "0:00:00", like a stopwatch
+  sec = Math.max(0, Math.floor(sec));
+  return Math.floor(sec / 3600) + ":" + String(Math.floor(sec % 3600 / 60)).padStart(2, "0") + ":" + String(sec % 60).padStart(2, "0");
+};
+const focusExtra = () => {  // seconds studied since the last status, not in S.stats yet
+  const st = S?.session;
+  return st && st.phase === "focus" ? Math.max(0, now() - S.now) : 0;
+};
+const subjToday = name => (S.stats.subjects[name]?.today || 0) + (S.session?.subject === name ? focusExtra() : 0);
+const startLabel = () => later ? `Start at ${hhmm(laterAt())}` : "Start";
+const isActive = (st, x) => !!st && (st.subject_id ? st.subject_id === x.id : st.subject === x.name);
+const listErr = e => { $("err-list").textContent = e.message; liveKey = ""; render(S); };
+const listDo = body => post("/api/subjects", body).then(s => { $("err-list").textContent = ""; liveKey = ""; render(s); }, listErr);
+
+function renderList() {
+  const st = S.session, last = S.subjects.length - 1;
+  const rows = S.subjects.map((x, i) => {
+    const sc = `--sc:${x.color == null ? "var(--cx)" : `var(--c${x.color % 8})`}`;
+    if (editing) {
+      const swatches = COLOURS.map((c, k) => `<button style="--sc:var(--c${k})" aria-pressed="${x.color === k}" aria-label="${c}" title="${c}" data-color="${k}" data-id="${x.id}"></button>`).join("");
+      return `<li class="srow edit" style="${sc}"><i class="mark"></i>
+        <input class="line-input" value="${esc(x.name)}" maxlength="40" data-rename="${x.id}" data-was="${esc(x.name)}" aria-label="Name of ${esc(x.name)}" spellcheck="false">
+        <span class="tools"><span class="swatches" role="group" aria-label="Colour of ${esc(x.name)}">${swatches}</span>
+          <button class="link" data-move="${i - 1}" data-id="${x.id}" ${i === 0 ? "disabled" : ""}>Up</button><button class="link" data-move="${i + 1}" data-id="${x.id}" ${i === last ? "disabled" : ""}>Down</button>
+          ${isActive(st, x) ? `<span class="dim">Studying</span>` : `<button class="link" data-del="${x.id}">Delete</button>`}</span></li>`;
+    }
+    const on = isActive(st, x);
+    const go = on ? `<span class="state">${st.phase === "break" ? "Next block" : "Studying"}</span>`
+      : st ? `<button class="link" data-switch="${esc(x.name)}">Switch</button>`
+      : `<button class="link strong" data-start="${esc(x.name)}">${startLabel()}</button>`;
+    return `<li class="srow${on ? " on" : ""}" style="${sc}"><i class="mark"></i><span class="name" title="${esc(x.name)}${i < 9 ? ` (${i + 1})` : ""}"><span>${esc(x.name)}</span></span><span class="t" data-t="${esc(x.name)}"></span><span class="go">${go}</span></li>`;
+  });
+  if (adding) rows.push(`<li class="srow add" style="--sc:var(--faint)"><i class="mark"></i><input class="line-input" id="new-subject" maxlength="40" placeholder="Subject name" aria-label="New subject"><span class="go"><button class="link strong" id="add-ok">Add</button> <button class="link" id="add-cancel">Cancel</button></span></li>`);
+  const el = $("slist");
+  el.innerHTML = rows.join("");
+  el.querySelectorAll("[data-start]").forEach(b => b.onclick = () => startSubject(b.dataset.start));
+  el.querySelectorAll("[data-switch]").forEach(b => b.onclick = () =>
+    post("/api/subject", { subject: b.dataset.switch }).then(s => { $("err-list").textContent = ""; render(s); }, listErr));
+  el.querySelectorAll("[data-color]").forEach(b => b.onclick = () => listDo({ action: "recolor", id: b.dataset.id, color: +b.dataset.color }));
+  el.querySelectorAll("[data-move]").forEach(b => b.onclick = () => listDo({ action: "move", id: b.dataset.id, to: +b.dataset.move }));
+  el.querySelectorAll("[data-del]").forEach(b => b.onclick = () => listDo({ action: "remove", id: b.dataset.del }));
+  el.querySelectorAll("[data-rename]").forEach(inp => {
+    inp.onchange = () => {  // Enter or leaving the field
       const name = inp.value.trim();
-      if (!name) return;
-      post("/api/subjects", { action: "add", name }).then(s => {
-        adding = false; errBox.textContent = "";
-        const added = s.subjects[s.subjects.length - 1]?.name;
-        if (s.session) { liveKey = ""; render(s); onPick(added); } else { picked = added; liveKey = ""; render(s); }
-      }, e => errBox.textContent = e.message);
+      if (!name || name === inp.dataset.was) { inp.value = inp.dataset.was; return; }
+      listDo({ action: "rename", id: inp.dataset.rename, new_name: name });
     };
-    inp.onkeydown = e => { if (e.key === "Enter") add(); if (e.key === "Escape") { adding = false; liveKey = ""; render(S); } };
-    el.querySelector("#add-ok").onclick = add;
-    el.querySelector("#add-cancel").onclick = () => { adding = false; liveKey = ""; render(S); };
+    inp.onkeydown = e => { if (e.key === "Escape") { inp.value = inp.dataset.was; inp.blur(); } };
+  });
+  if (adding) {
+    const inp = $("new-subject");
+    const close = () => { adding = false; liveKey = ""; render(S); };
+    const add = () => {
+      if (!inp.value.trim()) return;
+      post("/api/subjects", { action: "add", name: inp.value.trim() }).then(s => { adding = false; $("err-list").textContent = ""; liveKey = ""; render(s); },
+        e => { $("err-list").textContent = e.message; });
+    };
+    inp.onkeydown = e => { if (e.key === "Enter") add(); if (e.key === "Escape") close(); };
+    $("add-ok").onclick = add;
+    $("add-cancel").onclick = close;
     setTimeout(() => inp.focus());
-  } else {
-    el.querySelector("#add-open").onclick = () => { adding = true; liveKey = ""; render(S); };
   }
+  $("add-open").classList.toggle("hide", adding);
+  $("edit-subjects").textContent = editing ? "Done" : "Edit subjects";
+  $("edit-hint").classList.toggle("hide", !editing);
+  tickTotals();
+}
+$("add-open").onclick = () => { adding = true; liveKey = ""; render(S); };
+$("edit-subjects").onclick = () => { editing = !editing; $("err-list").textContent = ""; liveKey = ""; render(S); };
+
+function tickTotals() {  // today's total and each subject's time, ticking while you study
+  if (!S) return;
+  const today = S.stats.today + focusExtra(), goal = S.stats.goal;
+  if (!$("total-clock").classList.contains("hide")) setClock($("total-clock"), hms(today), today >= 1 ? "" : "idle");
+  else if ($("total-small").textContent !== hms(today)) $("total-small").textContent = hms(today);
+  const of = goal ? (today >= goal ? `Daily goal of ${hShort(goal)} done.` : `of your ${hShort(goal)} goal, ${hm(goal - today)} to go`) : "studied today";
+  if ($("goal-of").textContent !== of) $("goal-of").textContent = of;
+  $("meter").classList.toggle("hide", !goal);
+  $("meter").classList.toggle("done", !!goal && today >= goal);
+  $("meter").firstElementChild.style.width = goal ? Math.min(100, today / goal * 100) + "%" : "0";
+  $("slist").querySelectorAll("[data-t]").forEach(el => {
+    const sec = subjToday(el.dataset.t), text = hms(sec);
+    if (el.textContent !== text) { el.textContent = text; el.classList.toggle("zero", sec < 1); }
+  });
 }
 
 /* ---------- setup */
 document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => { mode = b.dataset.mode; renderSetup(); });
-["t-min", "c-min", "p-focus", "p-break"].forEach(id => {
-  $(id).oninput = renderPreview;
-  $(id).onkeydown = e => { if (e.key === "Enter") $("start").click(); };
-});
-function renderPreview() {
-  if ($("setup").classList.contains("hide")) return;
-  const v = { timer: +$("t-min").value * 60, countup: +$("c-min").value * 60, pomodoro: +$("p-focus").value * 60 }[mode] || 0;
-  setClock($("preview"), clockText(v), "idle");
+const hhmm = d => String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+function laterAt() {  // the Date the session would start at
+  if (laterBy === "in") return new Date(Date.now() + Math.max(0, +$("l-in").value || 0) * 60000);
+  const [h, m] = ($("l-at").value || "0:0").split(":").map(Number), d = new Date();
+  d.setHours(h, m, 0, 0);
+  if (d <= new Date()) d.setDate(d.getDate() + 1);
+  return d;
+}
+function syncLater() {  // keep "in N minutes" and "at HH:MM" showing the same moment
+  if (!later) return;
+  if (laterBy === "in") { const t = hhmm(laterAt()); if ($("l-at").value !== t && document.activeElement !== $("l-at")) $("l-at").value = t; }
+  else { const n = Math.max(1, Math.round((laterAt() - Date.now()) / 60000)); if (document.activeElement !== $("l-in")) $("l-in").value = n; }
 }
 function renderSetup() {
   document.querySelectorAll("[data-mode]").forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === mode));
   document.querySelectorAll("[data-for]").forEach(el => el.classList.toggle("hide", el.dataset.for !== mode));
-  $("start").textContent = { timer: "Start timer", countup: "Start counting", pomodoro: "Start pomodoro" }[mode];
-  renderPreview();
+  $("later").classList.toggle("hide", !later);
+  $("later-toggle").textContent = later ? "Start now instead" : "Start later";
+  syncLater();
+  $("slist").querySelectorAll("[data-start]").forEach(b => { b.textContent = startLabel(); });
 }
-$("start").onclick = () => {
-  const body = { mode, subject: picked, profile: $("profile").value || undefined };
+$("later-toggle").onclick = () => { later = !later; laterBy = "in"; renderSetup(); if (later) $("l-in").focus(); };
+$("l-in").oninput = () => { laterBy = "in"; renderSetup(); };
+$("l-at").oninput = () => { laterBy = "at"; renderSetup(); };
+setInterval(() => { if (later && !$("setup").classList.contains("hide")) renderSetup(); }, 15000);  // the minute rolls over
+function startSubject(name) {  // start (or set to start later) a session on this subject, as set up above
+  const body = { mode, subject: name, profile: $("profile").value || undefined };
   if (mode === "timer") body.minutes = +$("t-min").value;
   if (mode === "countup") body.minutes = +$("c-min").value;
   if (mode === "pomodoro") { body.focus = +$("p-focus").value; body.break = +$("p-break").value; }
-  $("start").disabled = true;
-  post("/api/start", body).then(s => { $("err-start").textContent = ""; render(s); }, e => $("err-start").textContent = e.message)
-    .finally(() => { $("start").disabled = false; });
+  if (later) { if (laterBy === "in") body.in = +$("l-in").value; else body.at = $("l-at").value; }
+  const buttons = [...$("slist").querySelectorAll("[data-start]")];
+  buttons.forEach(b => { b.disabled = true; });
+  picked = name;
+  post(later ? "/api/later" : "/api/start", body).then(s => { $("err-list").textContent = ""; later = false; render(s); renderSetup(); },
+    e => { $("err-list").textContent = e.message; })
+    .finally(() => buttons.forEach(b => { b.disabled = false; }));
+}
+
+/* ---------- set to start later */
+const startPending = () => {
+  const p = S.pending;
+  const body = { mode: p.mode, subject: p.subject, profile: p.profile, minutes: p.minutes, focus: p.focus, break: p.break };
+  return post("/api/start", body).then(s => { $("err-wait").textContent = ""; render(s); }, e => $("err-wait").textContent = e.message);
 };
+$("wait-now").onclick = startPending;
+$("wait-cancel").onclick = () => post("/api/later/cancel").then(s => { $("err-wait").textContent = ""; render(s); }, e => $("err-wait").textContent = e.message);
 
 /* ---------- live */
 function liveActions(s) {
@@ -440,6 +576,15 @@ function refetchSoon() {  // the local clock crossed a line (minimum reached, br
 
 function tick() {
   paintDate();
+  tickTotals();
+  if (S && !S.session && S.pending) {
+    const left = S.pending.at - now();
+    if (left <= 0) refetchSoon();
+    const text = clockText(left);
+    setClock($("wait-clock"), text, "idle");
+    document.title = `${text} · starts at ${hhmm(new Date(S.pending.at * 1000))}`;
+    return;
+  }
   if (!S || !S.session) { document.title = "lockin"; return; }
   const st = S.session, t = now(), el = t - st.phase_started, ruler = $("ruler");
   let text, cls = "", status;
@@ -476,11 +621,6 @@ function tick() {
 /* ---------- today */
 function renderToday(s) {
   const st = s.stats, goal = st.goal;
-  $("today-big").textContent = hm(st.today);
-  $("goal-of").textContent = goal ? (st.today >= goal ? `Daily goal of ${hShort(goal)} done.` : `of your ${hShort(goal)} goal, ${hm(goal - st.today)} to go`) : "studied";
-  $("meter").classList.toggle("hide", !goal);
-  $("meter").classList.toggle("done", !!goal && st.today >= goal);
-  $("meter").firstElementChild.style.width = goal ? Math.min(100, st.today / goal * 100) + "%" : "0";
   const need = goal ? "at your goal" : "with 20 minutes or more";
   $("today-sub").innerHTML = st.streak ? `Streak: <b>${st.streak} ${st.streak === 1 ? "day" : "days"}</b> in a row ${need}.`
     : `No streak yet. Days ${need} build one.`;
@@ -488,13 +628,9 @@ function renderToday(s) {
   const names = new Set([...s.subjects.map(x => x.name), ...Object.keys(st.subjects)]);
   const rows = [...names].map(n => ({ n, v: st.subjects[n] || { today: 0, week: 0, all: 0 }, listed: s.subjects.some(x => x.name === n) }))
     .filter(r => r.listed || r.v.all >= 60).sort((a, b) => b.v.today - a.v.today || b.v.week - a.v.week || b.v.all - a.v.all);
-  const current = s.session?.subject;
   $("ledger").innerHTML = rows.map(r => `<tr style="--sc:${subjColor(r.n)}">
-      <td class="name"><i></i>${esc(r.n)}${editing && r.listed && r.n !== current ? `<button class="link" data-rm="${esc(r.n)}">Remove</button>` : ""}</td>
+      <td class="name"><i></i>${esc(r.n)}</td>
       <td class="strong">${short(r.v.today)}</td><td>${short(r.v.week)}</td><td class="dim">${short(r.v.all)}</td></tr>`).join("");
-  $("ledger").querySelectorAll("[data-rm]").forEach(b => b.onclick = () =>
-    post("/api/subjects", { action: "remove", name: b.dataset.rm }).then(x => { $("err-sub").textContent = ""; liveKey = ""; render(x); }, e => $("err-sub").textContent = e.message));
-  $("edit-subjects").textContent = editing ? "Done" : "Edit subjects";
 
   const lvl = sec => sec < 60 ? 0 : sec < 3600 ? 1 : sec < 7200 ? 2 : sec < 14400 ? 3 : 4;
   const cells = st.heat.days.map((sec, i) => {
@@ -504,7 +640,6 @@ function renderToday(s) {
   while (cells.length % 7) cells.push('<i class="future"></i>');
   $("heat").innerHTML = cells.join("");
 }
-$("edit-subjects").onclick = () => { editing = !editing; if (S) renderToday(S); };
 
 /* ---------- week report */
 function renderWeek(r) {
@@ -582,9 +717,19 @@ function render(s) {
     $("profile").innerHTML = Object.entries(s.profiles).map(([n, d]) => `<option value="${esc(n)}" ${n === prof ? "selected" : ""}>${esc(n)}${d ? ": " + esc(d) : ""}</option>`).join("");
     renderSetup();
   }
-  const st = s.session;
-  $("setup").classList.toggle("hide", !!st);
+  const st = s.session, pend = !st && s.pending, busy = !!st || !!pend;
+  $("setup").classList.toggle("hide", busy);
+  $("waiting").classList.toggle("hide", !pend);
   $("live").classList.toggle("hide", !st);
+  // nothing running: today's total is the big clock; otherwise one line above the session's clock
+  $("total-label").classList.toggle("hide", busy);
+  $("total-clock").classList.toggle("hide", busy);
+  $("total-line").classList.toggle("hide", !busy);
+  if (pend) {
+    const at = new Date(pend.at * 1000), today = at.toDateString() === new Date().toDateString();
+    const what = pend.text[0].toUpperCase() + pend.text.slice(1);
+    $("wait-what").textContent = `${what}, starting by itself ${today ? "at" : "tomorrow at"} ${hhmm(at)}.`;
+  }
   if (!picked || !s.subjects.some(x => x.name === picked)) picked = s.subjects[0]?.name;
   const n = s.next_scheduled;
   $("next-sched").classList.toggle("hide", !n);
@@ -594,18 +739,24 @@ function render(s) {
   }
 
   // Only rebuild controls when the situation changes, so typing isn't interrupted.
-  const names = s.subjects.map(x => x.name).join();
-  const key = st ? [st.id, st.phase, st.reached, st.target, st.subject, st.pomo?.cycle, names, adding].join("|") : ["idle", picked, names, adding].join("|");
+  const akey = st ? [st.id, st.phase, st.reached, st.target, st.pomo?.cycle].join("|") : "";
+  if (st && akey !== actKey) {
+    actKey = akey;
+    $("actions").innerHTML = liveActions(s);
+    bindActions();
+  }
+  if (!st) actKey = "";
+  const key = [st ? [st.id, st.phase, st.subject_id, st.subject].join() : pend ? "waiting" : "idle",
+    JSON.stringify(s.subjects.map(x => [x.id, x.name, x.color])), editing, adding].join("|");
   if (key !== liveKey) {
     liveKey = key;
     if (st) {
-      subjectPicker($("switch"), st.subject, name => post("/api/subject", { subject: name }).then(render, e => $("err-live").textContent = e.message));
-      $("actions").innerHTML = liveActions(s);
-      bindActions();
-    } else {
-      subjectPicker($("pick"), picked, name => { picked = name; liveKey = ""; render(S); });
-      renderSetup();
+      $("now-on").style.setProperty("--sc", subjColor(st.subject));
+      $("now-on").innerHTML = `<i></i><span>${esc(st.subject)}</span>`;
+      $("now-on").title = st.phase === "break" ? "Next block" : "Studying";
     }
+    renderList();
+    if (!st) renderSetup();
   }
   const sk = JSON.stringify([s.stats, s.subjects, st?.subject]);
   if (sk !== statsKey) {
@@ -638,12 +789,16 @@ addEventListener("keydown", e => {
   if (/^[1-9]$/.test(e.key)) {
     const sub = S.subjects[+e.key - 1];
     if (!sub) return;
-    if (st) { if (sub.name !== st.subject) post("/api/subject", { subject: sub.name }).then(render, x => $("err-live").textContent = x.message); }
-    else { picked = sub.name; liveKey = ""; render(S); }
+    if (st) { if (sub.name !== st.subject) post("/api/subject", { subject: sub.name }).then(render, listErr); }
+    else [...$("slist").querySelectorAll("[data-start]")].find(b => b.dataset.start === sub.name)?.focus();
+    return;
+  }
+  if (!st && S.pending) {
+    if (e.key === " " && tag !== "button") { e.preventDefault(); return startPending(); }
     return;
   }
   if (!st) {
-    if (e.key === " " && tag !== "button") { e.preventDefault(); return $("start").click(); }
+    if (e.key === " " && tag !== "button" && picked && !editing) { e.preventDefault(); return startSubject(picked); }
     const m = { t: "timer", c: "countup", p: "pomodoro" }[k];
     if (m) { mode = m; renderSetup(); }
     return;
